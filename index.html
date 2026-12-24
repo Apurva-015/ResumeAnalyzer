@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Resume Analyzer</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--ink:#17202e;--mute:#667085;--line:#e4e7ec;--accent:#3448c5}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+main{max-width:820px;margin:auto;padding:32px 16px}
+h1{margin:0}p.sub{color:var(--mute);margin:4px 0 24px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:14px}
+label{font-weight:600;display:block;margin-bottom:6px}
+textarea{width:100%;min-height:170px;padding:10px;border:1px solid var(--line);border-radius:8px;font:inherit}
+#drop{display:block;border:2px dashed #b9c0d0;border-radius:10px;padding:26px;text-align:center;cursor:pointer;margin:16px 0;font-weight:400}
+#drop.over{border-color:var(--accent);background:#eef0fc}
+button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:11px 22px;font:600 15px system-ui;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+#status{margin-left:12px;color:var(--mute)}
+.head{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.score{font-size:24px;font-weight:700}
+.bar{height:7px;background:var(--line);border-radius:9px;overflow:hidden;margin:8px 0 12px}
+.bar i{display:block;height:100%}
+.chip{display:inline-block;border-radius:99px;padding:2px 10px;margin:0 6px 6px 0;font-size:13px}
+.yes{background:#e3f5e9;color:#17663a}.no{background:#fdeaea;color:#a12b2b}
+small{color:var(--mute);word-break:break-all}
+</style>
+</head>
+<body>
+<main>
+<h1>Resume Analyzer</h1>
+<p class="sub">Upload resumes and rank candidates against a job description.</p>
+<section class="card">
+<label for="jd">Job description</label>
+<textarea id="jd">Software Development Engineer I (SDE-I)
+
+Basic qualifications:
+- A general-purpose language such as Java, Python, C++, C#, Go, Rust or TypeScript
+- Data structures, algorithms and/or object-oriented design
+- Bachelor's degree (completed or in progress) in CS or a related STEM field
+
+Preferred qualifications:
+- Internships or demonstrated project experience
+- AI developer tools, cloud (preferably AWS), SQL and NoSQL databases, open source, version control, debugging
+- Problem solving, communication, understanding of the SDLC</textarea>
+<label id="drop" for="files">Drop PDF or DOCX resumes here, or click to choose<br><small id="list">No files selected</small></label>
+<input id="files" type="file" accept=".pdf,.docx" multiple hidden>
+<button id="go">Analyze</button><span id="status" role="status"></span>
+</section>
+<div id="results"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let files = [];
+function pick(list){
+  files = [...list];
+  $('list').textContent = files.map(f => f.name).join(', ') || 'No files selected';
+}
+$('files').onchange = e => pick(e.target.files);
+['dragover','dragleave','drop'].forEach(t => $('drop').addEventListener(t, e => {
+  e.preventDefault();
+  $('drop').classList.toggle('over', t === 'dragover');
+  if (t === 'drop') pick(e.dataTransfer.files);
+}));
+// textContent only, so text from resumes is never run as HTML
+function el(tag, text, cls){
+  const n = document.createElement(tag);
+  if (text != null) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+function render(results){
+  results.sort((a,b) => (b.score ?? -1) - (a.score ?? -1));
+  let rank = 0;
+  $('results').replaceChildren(...results.map(r => {
+    const card = el('section', null, 'card'), head = el('div', null, 'head'), who = el('div');
+    who.append(el('strong', r.error ? r.file : `#${++rank} ${r.name || r.file}`), el('br'), el('small', r.file));
+    head.append(who);
+    card.append(head);
+    if (r.error){ card.append(el('p', r.error, 'chip no')); return card; }
+    head.append(el('span', Math.round(r.score) + '%', 'score'));
+    const bar = el('div', null, 'bar'), fill = el('i');
+    fill.style.width = r.score + '%';
+    fill.style.background = r.score >= 70 ? '#1f8a4c' : r.score >= 40 ? '#c98a0b' : '#c23b3b';
+    bar.append(fill);
+    card.append(bar, el('p', r.verdict));
+    for (const [title, skills, cls] of [['Matching', r.matching_skills, 'yes'], ['Missing', r.missing_skills, 'no']]){
+      const row = el('div');
+      row.append(el('strong', title + ': '), ...skills.map(s => el('span', s, 'chip ' + cls)));
+      card.append(row);
+    }
+    if (r.experience_met != null) card.append(el('small', 'Experience requirement met: ' + (r.experience_met ? 'Yes' : 'No')));
+    return card;
+  }));
+}
+$('go').onclick = async () => {
+  const jd = $('jd').value.trim();
+  if (!jd || !files.length){ $('status').textContent = 'Add a job description and at least one resume.'; return; }
+  $('go').disabled = true;
+  $('results').replaceChildren();
+  const results = [];
+  for (const [i, f] of files.entries()){
+    $('status').textContent = `Analyzing ${i+1} of ${files.length}...`;
+    const body = new FormData();
+    body.append('file', f);
+    body.append('job_description', jd);
+    try {
+      const res = await fetch('/analyze', {method:'POST', body});
+      const data = await res.json();
+      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Request failed');
+      results.push({...data, file:f.name});
+    } catch (e) {
+      results.push({file:f.name, error:e.message});
+    }
+    render(results);
+  }
+  $('status').textContent = 'Done';
+  $('go').disabled = false;
+};
+</script>
+</body>
+</html>

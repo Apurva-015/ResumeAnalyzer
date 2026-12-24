@@ -1,18 +1,23 @@
 import os
 import time
+import json
 from pathlib import Path
 from dotenv import load_dotenv
 from groq import Groq
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 load_dotenv()
 my_api_key=os.getenv("GROQ_API_KEY")
 
-if not my_api_key:
-    raise ValueError("API key kaha hai bhai")
-
-client=Groq(api_key=my_api_key)
 model = "openai/gpt-oss-120b"
+
+
+def get_client():
+    load_dotenv()
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        raise ValueError("GROQ_API_KEY is missing")
+    return Groq(api_key=api_key)
 
 
 job_description="""
@@ -58,62 +63,27 @@ class JobD(BaseModel):
 
 jobd_schema = JobD.model_json_schema()
 
-system_prompt = f"""
+def parse_job_description(description):
+    prompt = f"""
 You are an expert HR assistant.
 
-Your job is to analyze job descriptions and extract
-structured information from them.
-
+Extract structured information from the job description below.
 Return ONLY valid JSON matching this schema:
-
 {jobd_schema}
-IMPORTANT:
-Do NOT return the schema itself.
-Do NOT return fields like "properties", "title" or "type".
-Fill the schema with actual information extracted from the job description.
 
 If minimum experience is not mentioned, return null.
 If information for a list is missing, return an empty list.
 Do not invent information.
+
+JOB DESCRIPTION:
+{description}
 """
-
-user_prompt = f"""
-Analyze the following job description:
-
-{job_description}
-"""
-message_system={
-    "role" : "system",
-    "content" : system_prompt
-}
-message_user={
-    "role" : "user",
-    "content" : user_prompt
-}
-response_format={
-    "type" : "json_object"
-}
-
-
-messages=[message_system, message_user]
-
-response=client.chat.completions.create(model=model, messages=messages, response_format=response_format)
-
-
-answer=response.choices[0].message.content
-
-raw_json=answer
-# print(raw_json)
-
-
-
-import json
-job_data=json.loads(raw_json)
-
-job = JobD(**job_data)
-
-print(job.minimum_experience)
-print(job.education_requirements)
+    response = get_client().chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+        response_format={"type": "json_object"},
+    )
+    return JobD(**json.loads(response.choices[0].message.content))
 
 
 
@@ -168,6 +138,9 @@ def final_score(job,resume):
     5. Overall match percentage from 0 to 100
     6. A short final verdict
 
+    Use the exact key "missing_skills" for the list of important job skills
+    that are absent from the resume. Return an empty list only when none are missing.
+
     Keep the response concise and easy to read.
     """
     message={
@@ -178,7 +151,7 @@ def final_score(job,resume):
     response_format={
         "type": "json_object"
     }
-    response = client.chat.completions.create(model=model, messages=messages, response_format=response_format)
+    response = get_client().chat.completions.create(model=model, messages=messages, response_format=response_format)
     data = json.loads(response.choices[0].message.content)
     return MatchResult(**data)
 def parse_resume(resume_text):
@@ -231,7 +204,7 @@ def parse_resume(resume_text):
     response_format={
         "type": "json_object"
     }
-    response=client.chat.completions.create(model=model, messages=messages, response_format=response_format)
+    response=get_client().chat.completions.create(model=model, messages=messages, response_format=response_format)
     raw_output = response.choices[0].message.content
     data = json.loads(raw_output)
     resume = Resume(**data)
@@ -274,56 +247,30 @@ def read_resume(file_path):
 
 
 
-# lets do it now
-resume_folder = Path("resumes")
-all_results=[]
-for file_path in resume_folder.iterdir():
-    #C:\Users\Pratyush\padho_with_pratyush\week1\day5\resumes\abhay resume new - Abhay Singh.pdf
-    if file_path.suffix.lower() not in [".pdf", ".docx"]:
-        continue
-    print("\nProcessing:", file_path.name)
-    resume_text = read_resume(file_path)
-    parsed_resume=parse_resume(resume_text) # llm call1
-    time.sleep(5)
-    result = final_score(job, parsed_resume) #llm caLL2
-    #score and details
-    #acount chtgpt
-    # request bhejna shhur krega millions
-    #chattgot server jam ho jayega
-    time.sleep(5)
-    print("Score:", result.score)
-    all_results.append({
-        "name": parsed_resume.name,
-        "score": result.score,
-        "details": result.details
-    })
-all_results.sort(
-    key=lambda candidate: candidate["score"],
-    reverse=True
-)
-top_2 = all_results[:2]
-worst_2 = all_results[-2:]
+def run_cli():
+    resume_folder = Path("resumes")
+    job = parse_job_description(job_description)
+    all_results = []
+
+    for file_path in resume_folder.iterdir():
+        if file_path.suffix.lower() not in [".pdf", ".docx"]:
+            continue
+        print("\nProcessing:", file_path.name)
+        resume_text = read_resume(file_path)
+        parsed_resume = parse_resume(resume_text)
+        result = final_score(job, parsed_resume)
+        all_results.append({
+            "name": parsed_resume.name,
+            "score": result.score,
+            "details": result.details,
+        })
+
+    all_results.sort(key=lambda candidate: candidate["score"], reverse=True)
+    print("TOP 2 CANDIDATES")
+    for candidate in all_results[:2]:
+        print(candidate["name"], "-", candidate["score"], "%")
+        print(candidate["details"])
 
 
-print("TOP 2 CANDIDATES")
-for candidate in top_2:
-
-    print(
-        candidate["name"],
-        "-",
-        candidate["score"],
-        "%"
-    )
-
-    print(candidate["details"])
-
-print("LOWEST 2 CANDIDATES")
-for candidate in worst_2:
-
-    print(
-        candidate["name"],
-        "-",
-        candidate["score"],
-        "%"
-    )
-    print(candidate["details"])
+if __name__ == "__main__":
+    run_cli()
